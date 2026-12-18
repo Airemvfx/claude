@@ -56,6 +56,33 @@ class Program {
   }
 }
 
+/* ------------------------- half-float packing -------------------------
+   RGBA16F is filterable in core WebGL2 while RGBA32F needs an extension
+   many mobile GPUs lack, so float data destined for a sampled texture is
+   packed to half precision here.                                        */
+const _hf32 = new Float32Array(1);
+const _hi32 = new Int32Array(_hf32.buffer);
+function toHalf(v) {
+  _hf32[0] = v;
+  const x = _hi32[0];
+  let bits = (x >> 16) & 0x8000;              // sign
+  let m = (x >> 12) & 0x07ff;                 // mantissa, 1 guard bit
+  const e = (x >> 23) & 0xff;                 // exponent
+  if (e < 103) return bits;                   // underflows to signed zero
+  if (e > 142) return bits | 0x7c00;          // overflows to infinity
+  if (e < 113) {                              // subnormal
+    m |= 0x0800;
+    return bits | ((m >> (114 - e)) + ((m >> (113 - e)) & 1));
+  }
+  bits |= ((e - 112) << 10) | (m >> 1);
+  return bits + (m & 1);                      // round to nearest even
+}
+function floatsToHalf(src) {
+  const out = new Uint16Array(src.length);
+  for (let i = 0; i < src.length; i++) out[i] = toHalf(src[i]);
+  return out;
+}
+
 /* ------------------------- render targets ----------------------------- */
 function createRT(gl, w, h, opt = {}) {
   const rt = { w, h, fbo: gl.createFramebuffer(), tex: null, depth: null, opt };

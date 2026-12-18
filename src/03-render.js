@@ -32,14 +32,25 @@ class Renderer {
     });
     if (!gl) throw new Error('WebGL2 unavailable');
     this.gl = gl;
-    this.extFloat = gl.getExtension('EXT_color_buffer_float');
+    this.extFloat = gl.getExtension('EXT_color_buffer_float')
+      || gl.getExtension('EXT_color_buffer_half_float');
     this.extLinear = gl.getExtension('OES_texture_float_linear');
     this.hasFloatRT = !!this.extFloat;
 
+    // Phones start conservatively and let adaptQuality climb if there's
+    // headroom, rather than opening on a stutter and scaling down.
+    const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+    const small = typeof screen !== 'undefined' && Math.min(screen.width || 9999, screen.height || 9999) <= 540;
+    const handheld = coarse || small;
     this.quality = {
-      shadowSize: 1536, ssao: true, bloom: true, detail: true, renderScale: 1,
+      shadowSize: handheld ? 1024 : 1536,
+      ssao: true, bloom: true, detail: true,
+      renderScale: handheld ? 0.8 : 1,
       maxParticles: 3000, soft: true,
     };
+    // Without float render targets the prepass can't hold linear view depth
+    // (it clamps to 0..1), so anything reading it would be garbage.
+    if (!this.hasFloatRT) { this.quality.ssao = false; this.quality.soft = false; }
 
     this.progs = {};
     this._initPrograms();
@@ -193,19 +204,24 @@ class Renderer {
     const gl = this.gl;
     this.giTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.giTex);
-    const d = new Float32Array([0.05, 0.05, 0.06, 1]);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 1, 1, 0, gl.RGBA, gl.FLOAT, d);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 1, 1, 0, gl.RGBA, gl.HALF_FLOAT,
+      floatsToHalf(new Float32Array([0.05, 0.05, 0.06, 1])));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
-  /** upload a baked irradiance grid: Float32Array RGBA, a = sky visibility */
+  /** Upload a baked irradiance grid: Float32Array RGBA, a = sky visibility.
+      Stored as RGBA16F, not RGBA32F: 32-bit float textures are only
+      linearly filterable with OES_texture_float_linear, which plenty of
+      phones don't expose, and an unfilterable texture samples as black —
+      which would black out every interior. RGBA16F filters in core WebGL2
+      and has ample range for irradiance. */
   setGI(data, w, h, originX, originZ, sizeX, sizeZ) {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.giTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, data);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, floatsToHalf(data));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
